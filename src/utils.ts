@@ -36,13 +36,19 @@ export function verifySession(value: string, secret: string): { role: string } |
   }
 }
 
+// URL-encode a user name or password. encodeURIComponent leaves ' alone, but
+// buildRtspInput puts the address in single quotes, so ' must be encoded too.
+function encodeCredential(text: string): string {
+  return encodeURIComponent(text).replaceAll("'", '%27');
+}
+
 // Replace a secret with *** wherever it appears in text, in raw or URL-encoded
 // form. Used on FFmpeg's error output, which prints its input URL, password
 // included, when an RTSP stream fails to open.
 export function redactSecret(text: string, secret: string): string {
   if (secret === '') return text;
   return text
-    .replaceAll(encodeURIComponent(secret), '***')
+    .replaceAll(encodeCredential(secret), '***')
     .replaceAll(secret, '***');
 }
 
@@ -56,7 +62,26 @@ export const RTSP_STREAMS = ['main', 'sub'];
 // "h264" whatever the camera's real codec is.
 export function buildRtspUrl(host: string, user: string, pass: string, channel: number, stream: string): string {
   const channelStr = String(channel + 1).padStart(2, '0');
-  return `rtsp://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${host}:554/h264Preview_${channelStr}_${stream}`;
+  return `rtsp://${encodeCredential(user)}:${encodeCredential(pass)}@${host}:554/h264Preview_${channelStr}_${stream}`;
+}
+
+// FFmpeg reads an RTSP address from stdin, never from its arguments: every
+// account on the host can read a process's command line, and the address holds
+// the hub password. FFmpeg has no option for an address in a file, so this uses
+// its concat reader, which takes a list of inputs. The list has one entry.
+//
+// "safe 0" lets the list name a network address, and the whitelist names the
+// protocols the list may use.
+export const RTSP_INPUT_ARGS = [
+  '-f', 'concat',
+  '-safe', '0',
+  '-protocol_whitelist', 'pipe,rtsp,rtp,tcp',
+  '-i', 'pipe:0',
+];
+
+// The list to write to FFmpeg's stdin when it runs with RTSP_INPUT_ARGS.
+export function buildRtspInput(rtspUrl: string): string {
+  return `ffconcat version 1.0\nfile '${rtspUrl}'\noption rtsp_transport tcp\n`;
 }
 
 // Timing-safe password comparison: compares HMACs so neither length nor content leaks.

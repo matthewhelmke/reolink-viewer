@@ -15,7 +15,7 @@ import { ReolinkHttpError } from 'reolink-nvr-api/types';
 import {
   parseCookies, signSession, verifySession,
   safeCompare, toReolinkTime, hasFiles, sendError, parseDateLocal, redactSecret,
-  buildRtspUrl,
+  buildRtspUrl, buildRtspInput, RTSP_INPUT_ARGS,
 } from './utils.js';
 import { createApp } from './app.js';
 
@@ -220,9 +220,9 @@ describe('sendError', () => {
 // ── redactSecret ──────────────────────────────────────────────────────────────
 
 describe('redactSecret', () => {
-  // '/' and '@' make the URL-encoded form differ from the raw password.
-  const PASSWORD = 'fake/p@ss(word)';
-  const ENCODED  = encodeURIComponent(PASSWORD);   // 'fake%2Fp%40ss(word)'
+  // '/', '@' and ' make the URL-encoded form differ from the raw password.
+  const PASSWORD = "fake/p@ss(word)'s";
+  const ENCODED  = 'fake%2Fp%40ss(word)%27s';
 
   it('replaces the raw password', () => {
     expect(redactSecret(`password is ${PASSWORD}`, PASSWORD)).toBe('password is ***');
@@ -249,8 +249,8 @@ describe('redactSecret', () => {
   const ffmpegBin = process.env['FFMPEG_PATH'] ?? 'bin/ffmpeg';
   it.skipIf(!fs.existsSync(ffmpegBin))('removes the password from real FFmpeg error output', () => {
     const rtspUrl = `rtsp://testuser:${ENCODED}@127.0.0.1:1/h264Preview_01_main`;
-    const result = spawnSync(ffmpegBin, ['-loglevel', 'error', '-rtsp_transport', 'tcp', '-i', rtspUrl, '-f', 'null', '-'],
-      { encoding: 'utf8', timeout: 10_000 });
+    const result = spawnSync(ffmpegBin, ['-loglevel', 'error', ...RTSP_INPUT_ARGS, '-f', 'null', '-'],
+      { encoding: 'utf8', timeout: 10_000, input: buildRtspInput(rtspUrl) });
 
     // Ground truth: FFmpeg really does print the password. If this ever fails,
     // FFmpeg changed its output and this test no longer proves anything.

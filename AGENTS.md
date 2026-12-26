@@ -138,9 +138,10 @@ These were discovered during development and are important for any future work:
 - **FFmpeg parallelism does not help playback latency** — On a fast machine (e.g. Ryzen 9 7950X), FFmpeg finishes encoding in well under a second. The bottleneck is entirely the hub's streaming rate. Adding `-threads N` has no user-visible effect.
 - **FLV and RTMP streaming are not usable via HTTP** — The Hub Pro's `/flv` endpoint returns an empty response when HTTP (port 80) is enabled. Port 1935 (RTMP) accepts TCP connections but speaks binary RTMP. Neither is consumable by a browser. All live video goes through the `Snap` API over HTTPS.
 - **MJPEG frame rate** — Typically 1–2 fps on LAN, limited by the round-trip time per `Snap` API call. Acceptable for monitoring; not smooth video.
-- **Hub Pro port status (current)** — 443 (HTTPS): always on. 554 (RTSP): on by default, not used. 80 (HTTP): disabled. 1935 (RTMP): disabled. Do not re-enable HTTP or RTMP without a specific reason.
+- **Hub Pro port status (current)** — 443 (HTTPS): always on. 554 (RTSP): on, used by the high quality live view. 80 (HTTP): disabled. 1935 (RTMP): disabled. Do not re-enable HTTP or RTMP without a specific reason.
+- **FFmpeg gets the RTSP address on stdin, never as an argument** — Any account on the host can read a process's command line, and the address holds the hub password. FFmpeg 7.1 has no option for an address in a file (`-/i` is rejected), so `/api/rtsp` uses its concat reader with a one-line list on stdin (`RTSP_INPUT_ARGS` and `buildRtspInput()` in `src/utils.ts`, 2026-12-26). Start-up time matched the old method in five runs of each. The list quotes the address with `'`, so credentials must encode that character too.
+- **Stop FFmpeg with SIGKILL** — FFmpeg catches SIGTERM and first finishes writing its output. Once the browser has gone, nothing reads that output, so FFmpeg waits forever. Four such processes were found on 2026-12-23. `/api/rtsp` also closes a connection that has moved no data for 30 seconds, because a client that loses its network never closes it; a live view paused for longer than that ends too. Playback has no such limit, because a paused recording also stops taking data.
 - **FFmpeg prints the RTSP password** — When an RTSP input fails, FFmpeg's error output includes the full input URL, password and all. The `/api/rtsp` handler passes FFmpeg's stderr through `redactSecret()` before logging it (added 2026-10-21, after the password was found in `docker logs`). Any new FFmpeg call that takes credentials in its URL must do the same.
-- **RTSP is available but unused** — Port 554 is open. FFmpeg could transcode RTSP to HLS server-side for higher-quality live view. Not implemented.
 - **LAN-only constraint** — This app must never be exposed outside the LAN. There is no web app authentication yet.
 - **Thumbnail aspect ratios** — Cameras have very different native resolutions (5120×1440 panoramic vs. near-square). Sidebar thumbnails use `width: 100%; height: auto` — never introduce a fixed-height thumbnail container. See memory for details.
 
@@ -150,7 +151,6 @@ These are gaps in the current implementation that are documented for future work
 
 - **Dynamic camera discovery** — `loadCameras()` runs only once at page load. If a new camera is added to the hub, it will not appear in the UI until the page is refreshed.
 - **Mid-clip buffering** — Hub streams at 0.87× real-time; browser plays at 1×. For longer clips the browser may briefly outrun the download and pause. Shows "Buffering…" in the status line and resumes automatically.
-- **RTSP password visible in the process list** — FFmpeg receives the RTSP URL, password included, on its command line, so any local user on the host can see it with `ps` while a high-quality stream runs. FFmpeg 7.1 cannot read its input URL from a file (`-/i` is rejected); a fix would need a local RTSP relay. Accepted as low risk on 2026-10-21.
 - **Sidebar thumbnails are static snapshots** — Currently refreshed every 30 seconds. Live MJPEG thumbnails are possible (one-line change) but 30-second refresh scales better as more cameras are added.
 
 ## Completed Tasks
@@ -167,7 +167,7 @@ These are gaps in the current implementation that are documented for future work
 10. **Loading indicator** — Spinner + "Loading recording…" shown in the video slot while playback is fetching; replaced by the video when `playing` fires
 11. **Sidebar thumbnail timestamps** — "Updated HH:MM:SS" span below each sidebar thumbnail; updated on each 30 s status poll
 12. **Camera ordering** — ▲▼ buttons per sidebar nav item; order stored in `localStorage` under `reolink-camera-order`; new cameras auto-append to the end of any existing order
-13. **High quality live view** — `GET /api/rtsp/:channel` spawns FFmpeg reading `rtsp://user:pass@host:554/h264Preview_0N_main`, outputs frag MP4 to the browser; Live tab now has Low quality / High quality / Stop buttons
+13. **High quality live view** — `GET /api/rtsp/:channel` spawns FFmpeg reading the hub's `h264Preview_0N_main` RTSP stream, outputs frag MP4 to the browser; Live tab now has Low quality / High quality / Stop buttons
 14. **Web app authentication** — Stateless HMAC-signed cookies (`rv_session`, 1-year Max-Age); `viewer` and `admin` roles determined by which password matches; login page at `/login`; Sign out button in sidebar; `GET /api/me` returns current role; three new required env vars: `VIEWER_PASSWORD`, `ADMIN_PASSWORD`, `SESSION_SECRET`
 15. **Docker Compose deployment** — Multi-stage Dockerfile (`node:24-trixie-slim` for both the build and runtime stages; moved off the end-of-life Node 20 and Ubuntu 25.04 on 2026-10-21); FFmpeg 7.1 installed from Debian 13 via apt; runs as the unprivileged `node` user; `FFMPEG_PATH` env var added to `src/index.ts` with `bin/ffmpeg` as dev fallback; repository initialized as a git repo and published to GitHub at matthewhelmke/reolink-viewer
 
