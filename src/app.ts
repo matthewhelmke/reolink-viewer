@@ -9,7 +9,7 @@ import { getDevInfo } from 'reolink-nvr-api/endpoints/system';
 import { snapToBuffer } from 'reolink-nvr-api/snapshot';
 import { ReolinkHttpError } from 'reolink-nvr-api/types';
 
-import { parseCookies, signSession, verifySession, safeCompare, toReolinkTime, sendError, parseDateLocal, redactSecret, RTSP_STREAMS, buildRtspUrl } from './utils.js';
+import { parseCookies, signSession, verifySession, safeCompare, toReolinkTime, sendError, parseDateLocal, redactSecret, RTSP_STREAMS, RTSP_INPUT_ARGS, buildRtspUrl, buildRtspInput } from './utils.js';
 
 // Divide [start, end] into non-overlapping slices of WINDOW_HOURS each. Searching
 // one slice at a time keeps each hub call well under its undocumented per-call
@@ -49,12 +49,14 @@ export interface AppConfig {
   ffmpegBin:      string;
   publicDir:      string;
   nvrHttpsAgent:  https.Agent;   // trusts only the hub's pinned certificate
+  streamIdleTimeoutMs?: number;  // end a live stream after this long with no data sent (default 30 s)
 }
 
 export function createApp(client: ReolinkClient, config: AppConfig): express.Application {
   const {
     sessionSecret, viewerPassword, adminPassword,
     nvrHost, nvrUser, nvrPass, ffmpegBin, publicDir, nvrHttpsAgent,
+    streamIdleTimeoutMs = 30_000,
   } = config;
 
   // The Hub Pro uses rspCode -6 for "please login first", but the library's built-in
@@ -317,6 +319,10 @@ export function createApp(client: ReolinkClient, config: AppConfig): express.App
         });
         ffmpeg.stdin.on('error', () => {}); // ignore broken pipe
 
+        // SIGKILL for the reason given in the /api/rtsp handler. There is no idle
+        // timeout here, because a paused recording also stops taking data.
+        res.on('close', () => { ffmpeg.kill('SIGKILL'); });
+
         // Commit response headers and stream MP4 output straight to the client.
         // Accept-Ranges: none tells the browser not to issue Range sub-requests
         // against this streaming endpoint.
@@ -397,8 +403,7 @@ export function createApp(client: ReolinkClient, config: AppConfig): express.App
 
     const ffmpeg = spawn(ffmpegBin, [
       '-loglevel', 'error',
-      '-rtsp_transport', 'tcp',
-      '-i', rtspUrl,
+      ...RTSP_INPUT_ARGS,
       '-c:v', 'libx264',
       '-preset', 'ultrafast',
       '-g', '15',
@@ -416,7 +421,8 @@ export function createApp(client: ReolinkClient, config: AppConfig): express.App
     ffmpeg.stderr.on('data', (data: Buffer) => {
       console.error(`[rtsp ch${channel}] ffmpeg: ${redactSecret(data.toString().trim(), nvrPass)}`);
     });
-    ffmpeg.stdin?.on('error', () => {});
+    ffmpeg.stdin.on('error', () => {}); // ignore broken pipe
+    ffmpeg.stdin.end(buildRtspInput(rtspUrl));
 
     res.setHeader('Content-Type', 'video/mp4');
     res.setHeader('Accept-Ranges', 'none');
@@ -427,8 +433,17 @@ export function createApp(client: ReolinkClient, config: AppConfig): express.App
       if (!res.writableEnded) res.end();
     });
 
-    // Kill FFmpeg when the browser disconnects
-    res.on('close', () => { ffmpeg.kill(); });
+    // Stop FFmpeg when the browser disconnects. It must be SIGKILL: FFmpeg catches
+    // SIGTERM and first finishes writing its output, but nothing reads that output
+    // any more, so it would wait forever.
+    res.on('close', () => { ffmpeg.kill('SIGKILL'); });
+
+    // A client that loses its network never closes the connection. Close it here
+    // once no data has moved for a while, which also covers a silent hub.
+    res.setTimeout(streamIdleTimeoutMs, () => {
+      console.log(`[rtsp ch${channel}] no data sent for ${streamIdleTimeoutMs / 1000} s, closing`);
+      res.destroy();
+    });
   });
 
   app.get('/api/devices', async (_req, res) => {
